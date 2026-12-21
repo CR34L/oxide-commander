@@ -31,8 +31,11 @@ built with eframe/egui: one standalone binary for macOS, Windows and Linux.
   New operations started while one is running are **queued** and run one after
   another, never in parallel.
 - When a target already exists you choose: **Replace** (the old item is removed),
-  **Merge** (folders: contents are combined, same names inside are replaced) or
+  **Merge** (folders: contents are combined, same names inside are replaced),
+  **Skip** (existing items stay untouched, only the others are copied or moved) or
   **Rename** (keep both: the new item gets a number, e.g. `photo (1).jpg`).
+- **Move into its own folder**: the Move dialog's **Create folder name** checkbox (Tab toggles it)
+  puts each item into a new folder named after it, e.g. `photo.jpg` → `photo/photo.jpg`.
 - **Open in… (F1)**: a popup opens the current folder in the terminal, an installed
   editor (VS Code, Cursor, Zed, Sublime Text, JetBrains IDEs, …) or Finder. Pick with
   ↑↓ and Enter or the number; the last choice is preselected. F1 twice opens the terminal.

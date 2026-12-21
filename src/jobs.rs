@@ -82,6 +82,13 @@ fn run(kind: Kind, pairs: &[(PathBuf, PathBuf)], clash: Clash, p: &Progress, ctx
         }
     }
 
+    // Targets may sit in folders that do not exist yet (F6 "Create folder name", typed paths).
+    if matches!(kind, Kind::Copy | Kind::Move) {
+        for (src, dst) in pairs {
+            if let Some(dir) = dst.parent() { std::fs::create_dir_all(dir).map_err(|e| named(src, e))?; }
+        }
+    }
+
     // Moves within one drive are instant renames; only the rest needs copy + delete.
     let to_copy: Vec<&(PathBuf, PathBuf)> = match kind {
         Kind::Copy => pairs.iter().collect(),
@@ -164,6 +171,16 @@ mod tests {
     fn go(kind: Kind, pairs: Vec<(PathBuf, PathBuf)>, clash: Clash) {
         let p = Progress::default();
         run(kind, &pairs, clash, &p, &eframe::egui::Context::default()).unwrap();
+    }
+
+    #[test]
+    fn move_into_new_folder() {
+        let t = setup("ownfolder");
+        let dst = ops::in_own_folder(&t.join("dst/same.txt"));
+        go(Kind::Move, vec![(t.join("src/a/same.txt"), dst)], Clash::Replace);
+        assert!(!t.join("src/a/same.txt").exists());
+        assert_eq!(fs::read_to_string(t.join("dst/same/same.txt")).unwrap(), "from src");
+        fs::remove_dir_all(&t).unwrap();
     }
 
     #[test]

@@ -62,6 +62,20 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// `<dir>/<name>` → `<dir>/<name without extension>/<name>` (F6 "Create folder name").
+/// A name without extension, or a dotfile like ".zshrc", keeps its full name as the folder.
+pub fn in_own_folder(dst: &Path) -> PathBuf {
+    match (dst.file_name(), dst.file_stem()) {
+        (Some(name), Some(stem)) => dst.with_file_name(stem).join(name),
+        _ => dst.to_path_buf(),
+    }
+}
+
+/// Skip: drop the pairs whose target already exists (a case-only rename is no clash).
+pub fn without_existing(pairs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
+    pairs.into_iter().filter(|(s, d)| !exists(d) || same_file(s, d)).collect()
+}
+
 /// Reject operations that would copy or move a folder into itself.
 pub fn check_pair(src: &Path, dst: &Path) -> io::Result<()> {
     let s = fs::canonicalize(src)?;
@@ -364,6 +378,26 @@ pub fn preview(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_folder_drops_the_extension() {
+        assert_eq!(in_own_folder(Path::new("/d/photo.jpg")), Path::new("/d/photo/photo.jpg"));
+        assert_eq!(in_own_folder(Path::new("/d/a.tar.gz")), Path::new("/d/a.tar/a.tar.gz"));
+        assert_eq!(in_own_folder(Path::new("/d/README")), Path::new("/d/README/README"));
+        assert_eq!(in_own_folder(Path::new("/d/.zshrc")), Path::new("/d/.zshrc/.zshrc"));
+    }
+
+    #[test]
+    fn skip_drops_existing_targets() {
+        let t = tmp("skip");
+        fs::write(t.join("a"), "a").unwrap();
+        fs::write(t.join("b"), "b").unwrap();
+        fs::create_dir(t.join("dst")).unwrap();
+        fs::write(t.join("dst/a"), "old").unwrap();
+        let rest = without_existing(vec![(t.join("a"), t.join("dst/a")), (t.join("b"), t.join("dst/b"))]);
+        assert_eq!(rest, vec![(t.join("b"), t.join("dst/b"))]);
+        fs::remove_dir_all(&t).unwrap();
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mc-test-{name}-{}", std::process::id()));

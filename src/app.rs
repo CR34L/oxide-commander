@@ -36,7 +36,8 @@ enum Cmd {
     Open, Up, Back, Forward, Refresh, ToggleHidden, SelectAll, Swap, CopyPath, Reveal,
 }
 
-enum InputKind { Copy(Vec<PathBuf>), Move(Vec<PathBuf>), Rename(PathBuf), New { file: bool } }
+/// `own_folder` (Move): put each item into a new folder named after it, without extension.
+enum InputKind { Copy(Vec<PathBuf>), Move { src: Vec<PathBuf>, own_folder: bool }, Rename(PathBuf), New { file: bool } }
 
 #[derive(Clone, PartialEq)]
 enum OpenItem { Terminal, App(&'static str, PathBuf), Finder }
@@ -51,7 +52,7 @@ enum Dialog {
     None,
     Input { kind: InputKind, title: String, prompt: String, buf: String, ok: &'static str, first_frame: bool, select_stem: bool },
     Confirm { title: String, text: String, ok: &'static str, kind: Kind, pairs: Vec<(PathBuf, PathBuf)> },
-    /// Copy/move targets exist: replace, merge (folders) or rename (keep both).
+    /// Copy/move targets exist: replace, merge (folders), skip or rename (keep both).
     Clash { kind: Kind, pairs: Vec<(PathBuf, PathBuf)>, count: usize, names: String, can_merge: bool },
     Drop { paths: Vec<PathBuf>, dest: PathBuf },
     View { title: String, text: String },
@@ -339,11 +340,12 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(if loading { 40 } else if busy { 150 } else { 1000 }));
 
         // Tab / Shift+Tab: switch between the left and right panel.
-        // In the New dialog it switches between folder and file.
+        // In the New dialog it switches between folder and file, in Move the folder checkbox.
         if std::mem::take(&mut self.tab_presses) % 2 == 1 {
             match &mut self.dialog {
                 Dialog::None => self.active = 1 - self.active,
                 Dialog::Input { kind: InputKind::New { file }, .. } => { let f = !*file; set_new_kind(&mut self.dialog, f); }
+                Dialog::Input { kind: InputKind::Move { own_folder, .. }, .. } => *own_folder = !*own_folder,
                 _ => {}
             }
         }
@@ -580,7 +582,7 @@ impl App {
             Cmd::Copy | Cmd::Move => {
                 let one = targets.len() == 1;
                 let dest = if one { other_dir.join(&one_name).display().to_string() } else { dir_string(&other_dir) };
-                let (verb, kind) = if matches!(cmd, Cmd::Copy) { ("Copy", InputKind::Copy(targets)) } else { ("Move", InputKind::Move(targets)) };
+                let (verb, kind) = if matches!(cmd, Cmd::Copy) { ("Copy", InputKind::Copy(targets)) } else { ("Move", InputKind::Move { src: targets, own_folder: false }) };
                 self.dialog = input(kind, verb, format!("{verb} {what} to:"), dest, verb, one);
             }
             Cmd::Rename => {
@@ -629,7 +631,11 @@ impl App {
                 self.report(r);
             }
             InputKind::Copy(src) => self.prepare(Kind::Copy, ops::plan_targets(&src, &buf, &base), ctx),
-            InputKind::Move(src) => self.prepare(Kind::Move, ops::plan_targets(&src, &buf, &base), ctx),
+            InputKind::Move { src, own_folder } => {
+                let mut pairs = ops::plan_targets(&src, &buf, &base);
+                if own_folder { for (_, d) in &mut pairs { *d = ops::in_own_folder(d); } }
+                self.prepare(Kind::Move, pairs, ctx)
+            }
         }
     }
 
@@ -1095,6 +1101,16 @@ impl App {
                         *first_frame = false;
                     }
                     if out.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { submit = true; }
+                    if let InputKind::Move { own_folder, .. } = kind {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let r = ui.checkbox(own_folder, RichText::new("Create folder name").color(pal().text))
+                                .on_hover_text("Move into a new folder with the same name, without the extension, e.g. “photo.jpg” → “photo/photo.jpg”");
+                            // Clicking takes the keyboard away from the path field: give it back.
+                            if r.changed() { out.response.request_focus(); }
+                            ui.label(RichText::new("Tab switches").weak());
+                        });
+                    }
                     ui.add_space(10.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(egui::Button::new(RichText::new(*ok).color(pal().accent_text)).fill(pal().accent).min_size(vec2(80.0, 26.0))).clicked() { submit = true; }
@@ -1133,7 +1149,8 @@ impl App {
                 }
             }
             Dialog::Clash { kind, count, names, can_merge, .. } => {
-                let mut choice: Option<Option<Clash>> = None; // Some(None) = rename
+                enum Pick { Run(Clash), Skip, Rename }
+                let mut choice: Option<Pick> = None;
                 let resp = Modal::new(Id::unique("clash")).show(ctx, |ui| {
                     ui.set_width(460.0);
                     let title = if *count == 1 { "An item with this name already exists" } else { "Items with these names already exist" };
@@ -1144,25 +1161,32 @@ impl App {
                     let verb = if *kind == Kind::Move { "moved" } else { "copied" };
                     let mut help = format!("Replace: remove the existing {}.  Rename: keep both, the {verb} {} gets a number, e.g. “name (1)”.",
                         if *count == 1 { "item" } else { "items" }, if *count == 1 { "item" } else { "items" });
+                    help += &format!("  Skip: leave the existing items alone, only the others are {verb}.");
                     if *can_merge { help += "  Merge: combine folder contents (same names inside are replaced)."; }
                     ui.label(RichText::new(help).size(12.0).color(pal().text_dim));
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Replace").color(Color32::WHITE)).fill(pal().danger).min_size(vec2(80.0, 26.0))).clicked() { choice = Some(Some(Clash::Replace)); }
-                        if *can_merge && ui.add(egui::Button::new("Merge").min_size(vec2(80.0, 26.0))).clicked() { choice = Some(Some(Clash::Merge)); }
-                        if ui.add(egui::Button::new(RichText::new("Rename").color(pal().accent_text)).fill(pal().accent).min_size(vec2(80.0, 26.0))).clicked() { choice = Some(None); }
+                        if ui.add(egui::Button::new(RichText::new("Replace").color(Color32::WHITE)).fill(pal().danger).min_size(vec2(80.0, 26.0))).clicked() { choice = Some(Pick::Run(Clash::Replace)); }
+                        if *can_merge && ui.add(egui::Button::new("Merge").min_size(vec2(80.0, 26.0))).clicked() { choice = Some(Pick::Run(Clash::Merge)); }
+                        if ui.add(egui::Button::new("Skip").min_size(vec2(80.0, 26.0))).clicked() { choice = Some(Pick::Skip); }
+                        if ui.add(egui::Button::new(RichText::new("Rename").color(pal().accent_text)).fill(pal().accent).min_size(vec2(80.0, 26.0))).clicked() { choice = Some(Pick::Rename); }
                         if ui.add(egui::Button::new("Cancel").min_size(vec2(80.0, 26.0))).clicked() { keep = false; }
                     });
                     // Enter takes the harmless choice (nothing is lost).
-                    if ui.input(|i| i.key_pressed(Key::Enter)) { choice = Some(None); }
+                    if ui.input(|i| i.key_pressed(Key::Enter)) { choice = Some(Pick::Rename); }
                 });
                 if resp.should_close() { keep = false; }
                 if let Some(c) = choice {
                     keep = false;
                     if let Dialog::Clash { kind, pairs, .. } = std::mem::replace(dialog, Dialog::None) {
                         match c {
-                            Some(clash) => self.start(kind, pairs, clash, ctx),
-                            None => self.start(kind, Self::keep_both(pairs), Clash::Replace, ctx),
+                            Pick::Run(clash) => self.start(kind, pairs, clash, ctx),
+                            Pick::Rename => self.start(kind, Self::keep_both(pairs), Clash::Replace, ctx),
+                            Pick::Skip => {
+                                let rest = ops::without_existing(pairs);
+                                if rest.is_empty() { self.info("Nothing to do: every item already exists in the destination"); }
+                                else { self.start(kind, rest, Clash::Replace, ctx); }
+                            }
                         }
                     }
                 }
